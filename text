@@ -1,0 +1,51 @@
+docker exec -it -u root spark-master bash -lc "python3 -m pip install --no-cache-dir numpy pandas scikit-learn"
+
+docker exec -it -u root spark-worker bash -lc "python3 -m pip install --no-cache-dir numpy pandas scikit-learn"
+
+
+docker exec -it -u root spark-master bash -lc "mkdir -p /home/spark/.ivy2/cache /home/spark/.ivy2/jars /tmp/.ivy2 && chown -R spark:spark /home/spark/.ivy2 /tmp/.ivy2"
+docker exec -it -u root spark-worker bash -lc "mkdir -p /home/spark/.ivy2/cache /home/spark/.ivy2/jars /tmp/.ivy2 && chown -R spark:spark /home/spark/.ivy2 /tmp/.ivy2"
+
+
+docker exec -it spark-master /opt/spark/bin/spark-submit \
+ --master spark://spark-master:7077 \
+ --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.4 \
+ /opt/spark/scripts/train_model.py
+
+ docker exec -it spark-master bash -lc "ls -lah pwd  '/mnt/data/input data'"
+
+ docker build -f Dockerfile.spark -t fraud-spark:3.4.4-python3 .
+
+
+
+
+ when run the project :
+ 
+ 1) docker compose up -d 
+ 2) this command run train_model.py
+ 
+ docker exec -it spark-master /opt/spark/bin/spark-submit  --master spark://spark-master:7077  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.4  /opt/spark/scripts/train_model.py
+
+
+########## run train_model_2.py
+
+docker exec -it spark-master /opt/spark/bin/spark-submit \
+  --master spark://spark-master:7077 \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.4 \
+  /opt/spark/scripts/train_model_2.py
+
+
+
+
+
+
+
+
+
+
+
+
+  open kafka UI: http://172.17.128.1:8083/
+
+
+    docker exec -it kafka-producer python /app/kafka_producer.py

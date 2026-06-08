@@ -1,0 +1,308 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    ports:
+      - "2181:2181"
+    networks:
+      - data_pipeline
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    ports:
+      - "9092:9092"
+    networks:
+      - data_pipeline
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka-init
+    depends_on:
+      - kafka
+    command: >
+      bash -c "
+      sleep 10 &&
+      kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic fraud_transactions --partitions 1 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic fraud_predictions --partitions 1 --replication-factor 1 &&
+      echo 'Topics ready: fraud_transactions, fraud_predictions'
+      "
+    networks:
+      - data_pipeline
+
+  spark-master:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: spark-master
+    user: root
+    ports:
+      - "9090:8080"
+      - "7077:7077"
+    env_file:
+      - .env
+    environment:
+      SPARK_MODE: master
+      SPARK_MASTER_HOST: spark-master
+      PYSPARK_PYTHON: python3
+      PYSPARK_DRIVER_PYTHON: python3
+      SPARK_JARS_IVY: /home/spark/.ivy2
+    volumes:
+      - ./scripts:/opt/spark/scripts
+      - ./data:/mnt/data
+      - ./data/models:/opt/spark/models
+      - spark_ivy_cache:/home/spark/.ivy2
+    command: >
+      /opt/spark/bin/spark-class
+      org.apache.spark.deploy.master.Master
+      --host spark-master
+      --port 7077
+      --webui-port 8080
+    networks:
+      - data_pipeline
+
+  spark-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: spark-worker
+    depends_on:
+      - spark-master
+    user: root
+    ports:
+      - "9091:8081"
+    env_file:
+      - .env
+    environment:
+      SPARK_MODE: worker
+      SPARK_MASTER_URL: spark://spark-master:7077
+      PYSPARK_PYTHON: python3
+      PYSPARK_DRIVER_PYTHON: python3
+      SPARK_JARS_IVY: /home/spark/.ivy2
+    volumes:
+      - ./scripts:/opt/spark/scripts
+      - ./data:/mnt/data
+      - ./data/models:/opt/spark/models
+      - spark_ivy_cache:/home/spark/.ivy2
+    command: >
+      /opt/spark/bin/spark-class
+      org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    networks:
+      - data_pipeline
+
+  postgres:
+    image: postgres:13
+    container_name: postgres
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - data_pipeline
+
+  redis:
+    image: redis:7-alpine
+    container_name: airflow-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - data_pipeline
+
+  kafka-producer:
+    image: python:3.9-slim
+    container_name: kafka-producer
+    depends_on:
+      - kafka
+    env_file:
+      - .env
+    working_dir: /app
+    volumes:
+      - ./scripts:/app
+      - ./kafka_service/requirements.txt:/app/requirements.txt:ro
+      - ${DATA_PATH:-./data}:/mnt/data
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt && tail -f /dev/null"
+    environment:
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - data_pipeline
+
+  predict-fraud-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: predict-fraud-service
+    depends_on:
+      - kafka-init
+    env_file:
+      - .env
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      INPUT_TOPIC: fraud_transactions
+      OUTPUT_TOPIC: fraud_predictions
+      MODEL_PATH: /app/models/fraud_detection_model_2
+      FRAUD_THRESHOLD: "60.0"
+      WARNING_THRESHOLD: "35.0"
+      GROUP_ID: fraud-predictor-service
+      PYSPARK_PYTHON: python3
+      PYSPARK_DRIVER_PYTHON: python3
+    volumes:
+      - ./scripts:/app
+      - ./data/models:/app/models:ro
+      - ./data:/mnt/data
+    command: python /app/predict_fraud_service.py
+    networks:
+      - data_pipeline
+    restart: on-failure
+
+  azure-bridge:
+    image: python:3.9-slim
+    container_name: azure-bridge
+    profiles:
+      - azure
+    depends_on:
+      - kafka-init
+    env_file:
+      - .env
+    working_dir: /app
+    volumes:
+      - ./scripts:/app
+    command: >
+      sh -c "pip install --no-cache-dir confluent-kafka python-dotenv &&
+             python /app/python_bridge_from_kafka_to_azure.py"
+    environment:
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - data_pipeline
+
+  streamlit-dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: streamlit-dashboard
+    depends_on:
+      - kafka
+    env_file:
+      - .env
+    ports:
+      - "8501:8501"
+    environment:
+      PYTHONUNBUFFERED: "1"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: fraud_predictions
+    volumes:
+      - ./data:/mnt/data:ro
+    networks:
+      - data_pipeline
+
+  airflow-init:
+    build: .
+    container_name: airflow-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment: &airflow_env
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db init &&
+        airflow users create \
+          --username ${AIRFLOW_ADMIN_USER} \
+          --password ${AIRFLOW_ADMIN_PASSWORD} \
+          --firstname Admin \
+          --lastname Admin \
+          --role Admin \
+          --email ${AIRFLOW_ADMIN_EMAIL} || true
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./scripts:/opt/airflow/scripts
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - data_pipeline
+
+  airflow-webserver:
+    build: .
+    container_name: airflow-webserver
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment: *airflow_env
+    command: webserver
+    ports:
+      - "8082:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./scripts:/opt/airflow/scripts
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - data_pipeline
+
+  airflow-scheduler:
+    build: .
+    container_name: airflow-scheduler
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment: *airflow_env
+    command: scheduler
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./scripts:/opt/airflow/scripts
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - data_pipeline
+
+networks:
+  data_pipeline:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  spark_ivy_cache:

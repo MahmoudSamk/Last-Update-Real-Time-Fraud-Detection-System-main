@@ -1,0 +1,1 @@
+{"class":"org.apache.spark.ml.feature.StringIndexerModel","timestamp":1778344521304,"sparkVersion":"3.4.4","uid":"StringIndexer_e6f7b36e6fac","paramMap":{"inputCol":"Authentication_Method","outputCol":"Authentication_Method_index","handleInvalid":"keep"},"defaultParamMap":{"outputCol":"StringIndexer_e6f7b36e6fac__output","stringOrderType":"frequencyDesc","handleInvalid":"error"}}

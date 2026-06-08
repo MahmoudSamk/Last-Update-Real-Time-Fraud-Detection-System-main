@@ -1,0 +1,1 @@
+{"class":"org.apache.spark.ml.feature.StringIndexerModel","timestamp":1778344519780,"sparkVersion":"3.4.4","uid":"StringIndexer_b08c23a9f767","paramMap":{"inputCol":"Merchant_Category","handleInvalid":"keep","outputCol":"Merchant_Category_index"},"defaultParamMap":{"handleInvalid":"error","outputCol":"StringIndexer_b08c23a9f767__output","stringOrderType":"frequencyDesc"}}
